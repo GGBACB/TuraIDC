@@ -74,7 +74,7 @@ jobs:
           # 核心文件：会被编译进前后端镜像的内容——后端代码、前端三端、
           # 共享层、镜像构建定义（deploy/ 含 Dockerfile）、根构建清单、
           # 被前端镜像 COPY 的根公共静态资产（theme.css / logo.png / favicon.png）
-          CORE_PATTERN='^(backend/|frontend-admin-v3/|frontend-user-v3-www/|frontend-user-v4-console/|shared/|deploy/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|tsconfig\.base\.json$|theme\.css$|logo\.png$|favicon\.png$)'
+          CORE_PATTERN='^(backend/|frontend-admin-v3/|frontend-admin-v4/|frontend-user-v3-www/|frontend-user-v4-console/|shared/|deploy/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|tsconfig\.base\.json$|theme\.css$|logo\.png$|favicon\.png$)'
 
           if echo "$CHANGED" | grep -Eq "$CORE_PATTERN"; then
             echo "检测到核心文件变更，执行镜像构建"
@@ -197,6 +197,37 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # 构建成功不等于 8083 真是 V4：把刚推送的镜像跑起来，直接请求三端。
+      # 断言 V4 的标题（Dockerfile 里 VITE_APP_TITLE=图拉管理端），并确认
+      # 不再是 V3 的「管理后台」标题；同时复查 admin 的 CSP 响应头。
+      - name: 冒烟验证三端与 8083 Admin V4
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          IMAGE="$(printf '%s\n' "$TAGS" | head -n1)"
+          echo "验证镜像：$IMAGE"
+          docker pull "$IMAGE"
+          docker run -d --name frontends-smoke \
+            -p 18081:8081 -p 18082:8082 -p 18083:8083 "$IMAGE"
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18083/ -o /tmp/admin.html; then
+              break
+            fi
+            sleep 1
+          done
+          grep -q '<title>图拉管理端</title>' /tmp/admin.html
+          if grep -q '管理后台' /tmp/admin.html; then
+            echo "8083 返回的是 V3 管理后台，不是 V4" >&2
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:18081/ > /dev/null
+          curl -fsS http://127.0.0.1:18082/ > /dev/null
+          curl -fsSI http://127.0.0.1:18083/ | grep -qi '^content-security-policy:'
+
+      - name: 清理冒烟容器
+        if: always()
+        run: docker rm -f frontends-smoke || true
 
       - name: Job summary
         run: |

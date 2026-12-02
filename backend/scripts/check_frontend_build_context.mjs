@@ -27,7 +27,12 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..', '..');
 
 /** 参与镜像构建的三端（与 Dockerfile 的 COPY 一一对应） */
-const FRONTENDS = ['frontend-admin-v3', 'frontend-user-v3-www', 'frontend-user-v4-console'];
+const FRONTENDS = [
+  'frontend-admin-v3',
+  'frontend-admin-v4',
+  'frontend-user-v3-www',
+  'frontend-user-v4-console',
+];
 
 const DEFAULT_DOCKERFILE = resolve(REPO_ROOT, 'deploy/docker/frontends/Dockerfile');
 
@@ -92,6 +97,70 @@ function stripWildcard(target) {
   return target.replace(/\*+$/, '');
 }
 
+/** tsconfig 允许行注释、块注释与尾逗号；这里做最小 JSONC 归一化（字符串内的 //、/* 不处理）。 */
+function parseJsonc(text) {
+  let output = '';
+  let inString = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let escaped = false;
+
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const next = text[index + 1];
+
+    if (inLineComment) {
+      if (char === '\n') {
+        inLineComment = false;
+        output += char;
+      }
+      continue;
+    }
+
+    if (inBlockComment) {
+      if (char === '*' && next === '/') {
+        inBlockComment = false;
+        index += 1;
+      }
+      continue;
+    }
+
+    if (inString) {
+      output += char;
+      if (escaped) {
+        escaped = false;
+      } else if (char === '\\') {
+        escaped = true;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (char === '"') {
+      inString = true;
+      output += char;
+      continue;
+    }
+
+    if (char === '/' && next === '/') {
+      inLineComment = true;
+      index += 1;
+      continue;
+    }
+
+    if (char === '/' && next === '*') {
+      inBlockComment = true;
+      index += 1;
+      continue;
+    }
+
+    output += char;
+  }
+
+  return JSON.parse(output.replace(/,\s*([}\]])/g, '$1'));
+}
+
 /**
  * 从 tsconfig.json 的 compilerOptions.paths 收集目标。
  * 没有 baseUrl 时，TypeScript 按 tsconfig 所在目录解析，这里同口径处理。
@@ -108,7 +177,7 @@ function collectTsconfigTargets(frontendDir, issues) {
   let tsconfig;
 
   try {
-    tsconfig = JSON.parse(readFileSync(tsconfigPath, 'utf8'));
+    tsconfig = parseJsonc(readFileSync(tsconfigPath, 'utf8'));
   } catch (error) {
     issues.push(`${toRepoPath(tsconfigPath)} 解析失败：${error.message}`);
 

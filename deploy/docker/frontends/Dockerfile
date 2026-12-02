@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
 # ============================================================================
-# TuraIDC 前端镜像：一个构建阶段产出三个 dist，一个 nginx 三端口运行时
+# TuraIDC 前端镜像：构建官网/控制台（根 workspace）+ Admin V4（独立包），nginx 三端口运行
 # 构建上下文 = 仓库根目录（compose 中 context: ../..）
 # 构建时通过 ARG 注入四个公开地址，供 backend/scripts/build_frontends.mjs 使用
-# 运行时容器内监听 8081(www) / 8082(console) / 8083(admin)，按端口区分三端
+# 运行时容器内监听 8081(www) / 8082(console) / 8083(admin-v4)，按端口区分三端
 # ============================================================================
 
 # ---------- 构建阶段 ----------
@@ -64,12 +64,35 @@ COPY shared ./shared
 # TS2307: Cannot find module '@demo-fixtures/admin.json' 构建失败，
 # 因此即使生产镜像根本用不到演示数据，也必须拷进构建阶段。
 COPY demo/fixtures ./demo/fixtures
-COPY frontend-admin-v3 ./frontend-admin-v3
 COPY frontend-user-v3-www ./frontend-user-v3-www
 COPY frontend-user-v4-console ./frontend-user-v4-console
 
-# 统一构建三个前端（产物分别在各自 dist/，互不写入 backend/public）
-RUN pnpm --config.verify-deps-before-run=false run build:frontends
+# 官网与控制台仍用 pnpm workspace；管理端已切到独立构建的 Admin V4（下一阶段）。
+RUN pnpm --config.verify-deps-before-run=false run build:user-v3-www \
+  && pnpm --config.verify-deps-before-run=false run build:user-v4-console
+
+# ---------- Admin V4 构建阶段（独立包，不并入根 workspace） ----------
+FROM node:24-slim AS adminv4-builder
+
+ENV HUSKY=0
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+
+WORKDIR /app/frontend-admin-v4
+
+RUN corepack disable pnpm 2>/dev/null || true; \
+  apt-get update; \
+  apt-get install -y --no-install-recommends libatomic1; \
+  rm -rf /var/lib/apt/lists/*; \
+  npm install -g pnpm@11.13.1; \
+  pnpm --version
+
+COPY frontend-admin-v4/package.json frontend-admin-v4/pnpm-lock.yaml frontend-admin-v4/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile --config.verify-deps-before-run=false
+
+COPY frontend-admin-v4 ./
+# 同源部署：接口走 /api，资源根路径 /；媒体同源时 VITE_MEDIA_ORIGIN 留空。
+RUN printf 'VITE_APP_TITLE=图拉管理端\nVITE_API_BASE=/api\nVITE_BASE_URL=/\nVITE_MEDIA_ORIGIN=\n' > .env.production \
+  && pnpm run build
 
 # ---------- 运行时：三端合一（三端口） ----------
 FROM nginx:1.27-alpine
@@ -77,6 +100,9 @@ FROM nginx:1.27-alpine
 # 三个 dist 分别放置，nginx 按端口路由
 COPY --from=builder /app/frontend-user-v3-www/dist     /usr/share/nginx/html/www
 COPY --from=builder /app/frontend-user-v4-console/dist /usr/share/nginx/html/console
-COPY --from=builder /app/frontend-admin-v3/dist        /usr/share/nginx/html/admin
+COPY --from=adminv4-builder /app/frontend-admin-v4/dist /usr/share/nginx/html/admin
 
 COPY deploy/docker/frontends/nginx-default.conf /etc/nginx/conf.d/default.conf
+COPY deploy/docker/frontends/frontend-csp-www.conf /etc/nginx/snippets/frontend-csp-www.conf
+COPY deploy/docker/frontends/frontend-csp-console.conf /etc/nginx/snippets/frontend-csp-console.conf
+COPY deploy/docker/frontends/frontend-csp-admin.conf /etc/nginx/snippets/frontend-csp-admin.conf

@@ -1,0 +1,165 @@
+import { ElMessage } from "element-plus";
+import { reactive, ref } from "vue";
+import type { Ref } from "vue";
+import type { ConsoleServiceDetail } from "../types";
+import { createServiceConsoleApi } from "./adminServiceApi";
+import { resolveErrorMessage } from "./useConsoleCore";
+
+export interface UseConsoleDialogsOptions {
+  userId: number | string;
+  serviceId: Ref<number>;
+  detail: Ref<ConsoleServiceDetail>;
+  /** 保存成功后通知外层刷新实例详情 */
+  onSuccess?: () => void;
+}
+
+/**
+ * 名称 / 备注 / 重置密码三个轻量弹窗。
+ *
+ * 与 v3 的差异只有两处：不再共用外层的 actionLoading（每个弹窗自己维护提交态，
+ * 否则同时打开两个弹窗时加载态会互相干扰），成功回调改为 onSuccess。
+ */
+export function useConsoleDialogs(options: UseConsoleDialogsOptions) {
+  const { serviceId, detail, onSuccess } = options;
+
+  const clientApi = createServiceConsoleApi(options.userId);
+
+  const nameVisible = ref(false);
+  const nameSubmitting = ref(false);
+  const nameForm = reactive({ name: "" });
+
+  function openNameDialog() {
+    nameForm.name = String(detail.value.custom_service_name || detail.value.name || "");
+    nameVisible.value = true;
+  }
+
+  async function submitName() {
+    nameSubmitting.value = true;
+    try {
+      const res = await clientApi.updateServiceName(serviceId.value, { name: nameForm.name });
+      const payload = res.data || {};
+      nameVisible.value = false;
+      ElMessage.success("实例名称已保存");
+      onSuccess?.();
+      return payload;
+    } catch (error: unknown) {
+      ElMessage.error(resolveErrorMessage(error, "实例名称保存失败"));
+      return null;
+    } finally {
+      nameSubmitting.value = false;
+    }
+  }
+
+  const remarkVisible = ref(false);
+  const remarkSubmitting = ref(false);
+  const remarkForm = reactive({ remark: "" });
+
+  function openRemarkDialog() {
+    remarkForm.remark = String(detail.value.remark || "");
+    remarkVisible.value = true;
+  }
+
+  async function submitRemark() {
+    remarkSubmitting.value = true;
+    try {
+      const res = await clientApi.updateServiceRemark(serviceId.value, { remark: remarkForm.remark });
+      const saved = String(res.data?.remark || remarkForm.remark).trim();
+      remarkVisible.value = false;
+      ElMessage.success("备注已保存");
+      onSuccess?.();
+      return saved;
+    } catch (error: unknown) {
+      ElMessage.error(resolveErrorMessage(error, "备注保存失败"));
+      return null;
+    } finally {
+      remarkSubmitting.value = false;
+    }
+  }
+
+  const passwordVisible = ref(false);
+  const passwordSubmitting = ref(false);
+  const passwordForm = reactive({ password: "", password_confirmation: "" });
+
+  function openPasswordDialog() {
+    passwordForm.password = "";
+    passwordForm.password_confirmation = "";
+    passwordVisible.value = true;
+  }
+
+  function generateStrongPassword() {
+    const lower = "abcdefghijkmnopqrstuvwxyz";
+    const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+    const digits = "23456789";
+    const symbols = "!@#$%^&*_-+=";
+    const pools = [lower, upper, digits, symbols];
+    const all = pools.join("");
+    const pick = (pool: string) => pool[randomInt(pool.length)];
+    const chars: string[] = [...pools.map(pick), ...Array.from({ length: 12 }, () => pick(all))];
+
+    for (let index = chars.length - 1; index > 0; index -= 1) {
+      const swapIndex = randomInt(index + 1);
+      [chars[index], chars[swapIndex]] = [chars[swapIndex], chars[index]];
+    }
+
+    const strongPassword = chars.join("");
+    passwordForm.password = String(strongPassword);
+    passwordForm.password_confirmation = String(strongPassword);
+  }
+
+  function randomInt(max: number): number {
+    if (max <= 0) return 0;
+    if (typeof window !== "undefined" && window.crypto?.getRandomValues) {
+      const array = new Uint32Array(1);
+      window.crypto.getRandomValues(array);
+      return array[0] % max;
+    }
+    return Math.floor(Math.random() * max);
+  }
+
+  async function submitResetPassword() {
+    if (!passwordForm.password || passwordForm.password.length < 8) {
+      ElMessage.warning("新密码至少需要 8 位");
+      return;
+    }
+    if (passwordForm.password !== passwordForm.password_confirmation) {
+      ElMessage.warning("两次输入的密码不一致");
+      return;
+    }
+    passwordSubmitting.value = true;
+    try {
+      const res = await clientApi.serviceResetPassword(serviceId.value, {
+        password: passwordForm.password,
+        password_confirmation: passwordForm.password_confirmation,
+      });
+      const payload = res.data || {};
+      passwordVisible.value = false;
+      passwordForm.password = "";
+      passwordForm.password_confirmation = "";
+      ElMessage.success(String(payload.message || "重置密码指令已提交"));
+      onSuccess?.();
+    } catch (error: unknown) {
+      ElMessage.error(resolveErrorMessage(error, "重置密码失败"));
+    } finally {
+      passwordSubmitting.value = false;
+    }
+  }
+
+  return {
+    nameVisible,
+    nameSubmitting,
+    nameForm,
+    openNameDialog,
+    submitName,
+    remarkVisible,
+    remarkSubmitting,
+    remarkForm,
+    openRemarkDialog,
+    submitRemark,
+    passwordVisible,
+    passwordSubmitting,
+    passwordForm,
+    openPasswordDialog,
+    generateStrongPassword,
+    submitResetPassword,
+  };
+}
