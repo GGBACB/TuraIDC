@@ -208,14 +208,23 @@ jobs:
           IMAGE="$(printf '%s\n' "$TAGS" | head -n1)"
           echo "验证镜像：$IMAGE"
           docker pull "$IMAGE"
+          echo "--- nginx -t ---"
+          docker run --rm --entrypoint nginx "$IMAGE" -t || true
           docker run -d --name frontends-smoke \
             -p 18081:8081 -p 18082:8082 -p 18083:8083 "$IMAGE"
+          sleep 3
+          echo "--- docker ps -a ---"
+          docker ps -a
+          echo "--- frontends-smoke logs ---"
+          docker logs frontends-smoke || true
           for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18083/ -o /tmp/admin.html; then
+            if curl -fsS --max-time 2 http://127.0.0.1:18083/ -o /tmp/admin.html; then
               break
             fi
             sleep 1
           done
+          echo "--- admin.html head ---"
+          head -c 500 /tmp/admin.html || true
           grep -q '<title>图拉管理端</title>' /tmp/admin.html
           if grep -q '管理后台' /tmp/admin.html; then
             echo "8083 返回的是 V3 管理后台，不是 V4" >&2
