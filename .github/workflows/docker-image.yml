@@ -209,8 +209,11 @@ jobs:
           echo "验证镜像：$IMAGE"
           docker pull "$IMAGE"
           echo "--- nginx -t ---"
-          docker run --rm --entrypoint nginx "$IMAGE" -t || true
-          docker run -d --name frontends-smoke \
+          # 镜像面向 compose：www 的 / 与 SEO 路径 proxy_pass 到后端服务 app。
+          # 单独起容器时用 add-host 让 nginx 能解析 app，否则 nginx -t 直接 [emerg]。
+          docker run --rm --add-host app:127.0.0.1 \
+            --entrypoint nginx "$IMAGE" -t || true
+          docker run -d --name frontends-smoke --add-host app:127.0.0.1 \
             -p 18081:8081 -p 18082:8082 -p 18083:8083 "$IMAGE"
           sleep 3
           echo "--- docker ps -a ---"
@@ -230,7 +233,8 @@ jobs:
             echo "8083 返回的是 V3 管理后台，不是 V4" >&2
             exit 1
           fi
-          curl -fsS http://127.0.0.1:18081/ > /dev/null
+          # 8081 的 / 会转给后端 app 做 SEO 渲染，冒烟环境没有后端，改查静态入口文件。
+          curl -fsS http://127.0.0.1:18081/index.html > /dev/null
           curl -fsS http://127.0.0.1:18082/ > /dev/null
           curl -fsSI http://127.0.0.1:18083/ | grep -qi '^content-security-policy:'
 
